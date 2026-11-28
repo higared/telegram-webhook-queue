@@ -253,4 +253,45 @@ function msg(updateId, chatId, text) {
   assert.equal(st.body.oldest_wait_seconds, 0);
 }
 
-console.log("全部通过：租借+确认、Bearer 头、白名单全类型、体积上限、类型过滤、/status 都正常。");
+// 8. 保留期 30 天：31 天前没人认领的行会被清掉，29 天前的留着
+{
+  const now = Math.floor(Date.now() / 1000);
+  const oldMsg = (id) => JSON.stringify(msg(id, 111, "旧消息"));
+  env.DB.db
+    .prepare(
+      "INSERT INTO updates (user_key, update_id, payload, created_at, delivered, leased_until) VALUES ('xiaoming', 9001, ?, ?, 0, 0)",
+    )
+    .run(oldMsg(9001), now - 31 * 86400);
+  env.DB.db
+    .prepare(
+      "INSERT INTO updates (user_key, update_id, payload, created_at, delivered, leased_until) VALUES ('xiaoming', 9002, ?, ?, 0, 0)",
+    )
+    .run(oldMsg(9002), now - 29 * 86400);
+  await getPull("xiaoming-pull-secret");
+  // 等后台清理跑完
+  await new Promise((r) => setTimeout(r, 20));
+  const count = (id) =>
+    env.DB.db.prepare("SELECT COUNT(*) AS n FROM updates WHERE update_id = ?").get(id).n;
+  assert.equal(count(9001), 0);
+  assert.equal(count(9002), 1);
+  // 清理现场：确认掉 9002
+  await postAck("xiaoming-pull-secret", [9002]);
+}
+
+// 9. 并发拉取不重投：两个拉取同时撞上来，每条只投出去一次
+{
+  assert.equal((await postWebhook("xiaohong", msg(2002, 222, "并发1"), "xiaohong-hook-secret")).status, 200);
+  assert.equal((await postWebhook("xiaohong", msg(2003, 222, "并发2"), "xiaohong-hook-secret")).status, 200);
+  const [a, b] = await Promise.all([
+    getPull("xiaohong-pull-secret"),
+    getPull("xiaohong-pull-secret"),
+  ]);
+  const delivered = [
+    ...(a.body.updates || []).map((u) => u.update_id),
+    ...(b.body.updates || []).map((u) => u.update_id),
+  ];
+  assert.equal(delivered.length, 2);
+  assert.deepEqual([...delivered].sort(), [2002, 2003]);
+}
+
+console.log("全部通过：租借+确认、Bearer 头、白名单全类型、体积上限、类型过滤、/status、30 天保留期、并发不重投都正常。");

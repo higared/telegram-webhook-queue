@@ -11,7 +11,7 @@
 //   - GET /pull 只把消息租出去 5 分钟，取件端落盘后再调 POST /ack 确认，
 //     确认了才真正删掉；5 分钟内没确认的，到期自动重新投递，
 //     就算取件端中途断网或崩溃，消息也不会丢。
-//   - 确认后直接删掉原文，不用再留 7 天；超过 7 天没人认领的消息
+//   - 确认后直接删掉原文，不用再留 7 天；超过 30 天没人认领的消息
 //     会被顺手清掉，数据库不会越长越大。
 //
 // 所有人的配置都放在一个 Worker Secret USERS_CONFIG 里，是一个 JSON：
@@ -23,6 +23,7 @@
 // 所以只分享给信得过的人。
 
 const LEASE_SECONDS = 300;
+const RETENTION_SECONDS = 30 * 86400;
 const MAX_UPDATE_BYTES = 65536;
 const ALLOWED_UPDATE_TYPES = [
   "message",
@@ -135,26 +136,20 @@ export default {
       if (!userKey) {
         return new Response("forbidden", { status: 403 });
       }
+      // 原子租借：查和租是一条语句，两个拉取同时撞上来也不会
+      // 把同一条投两次；租出去 5 分钟，不标记已送达，
+      // 确认了才删，没确认到期重投。
       const rows = await env.DB.prepare(
-        "SELECT id, update_id, payload FROM updates WHERE user_key = ? AND delivered = 0 AND leased_until <= ? ORDER BY update_id ASC LIMIT 500",
+        "UPDATE updates SET leased_until = ? WHERE id IN (SELECT id FROM updates WHERE user_key = ? AND delivered = 0 AND leased_until <= ? ORDER BY update_id ASC LIMIT 500) RETURNING id, update_id, payload",
       )
-        .bind(userKey, now)
+        .bind(now + LEASE_SECONDS, userKey, now)
         .all();
       const updates = (rows.results || []).map((row) => JSON.parse(row.payload));
-      if (rows.results && rows.results.length > 0) {
-        const ids = rows.results.map((row) => row.id);
-        const marks = ids.map(() => "?").join(",");
-        // 只租出去 5 分钟，不标记已送达；确认了才删，没确认到期重投。
-        await env.DB.prepare(
-          `UPDATE updates SET leased_until = ? WHERE id IN (${marks})`,
-        )
-          .bind(now + LEASE_SECONDS, ...ids)
-          .run();
-      }
-      // 顺手清掉 7 天前没人认领的消息，数据库不会越长越大
+      // 顺手清掉 30 天前没人认领的消息，数据库不会越长越大。
+      // 30 天是给长假、长时间停机的保险，平时夜里只停 10 小时，碰不到它。
       ctx.waitUntil(
         env.DB.prepare("DELETE FROM updates WHERE created_at < ?")
-          .bind(now - 7 * 86400)
+          .bind(now - RETENTION_SECONDS)
           .run()
           .catch(() => null),
       );
