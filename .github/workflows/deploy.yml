@@ -1,0 +1,74 @@
+# 每次推到 main 分支就自动部署到 Cloudflare Worker。
+# 所有密钥都从 GitHub Repository Secrets 里读，仓库是公开的也没关系，
+# 因为密钥不会写进任何文件，也不会打印到日志里。
+#
+# 需要在 GitHub 仓库里先加好这 4 个 Repository Secret
+# （Settings → Secrets and variables → Actions → New repository secret）：
+#   CLOUDFLARE_API_TOKEN  Cloudflare 的 API Token（见 README 第 0 步）
+#   CLOUDFLARE_ACCOUNT_ID Cloudflare 的账户 ID
+#   D1_DATABASE_ID        D1 数据库 telegram-webhook-queue 的 ID
+#   USERS_CONFIG          所有人的配置，是一个 JSON，例如：
+#                         {"xiaoming": {"webhook_secret": "...", "pull_secret": "...", "chat_ids": [123456789]}}
+#                         chat_ids 是各人自己的 Telegram 数字 id，只存这个人发来的消息；
+#                         不知道 id 就先不写 chat_ids 这一项。
+#
+# 注意：不要再同时用 Cloudflare 的“Import a repository”部署，
+# 两边同时开会互相覆盖。选这一条路线就只用这一条。
+name: Deploy Worker
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: 取回代码
+        uses: actions/checkout@v4
+
+      - name: 装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: 装依赖
+        run: npm install
+
+      - name: 先跑本地测试
+        run: npm test
+
+      # wrangler.toml 里只留了占位符 REPLACE_WITH_D1_ID，
+      # 这里在部署的那台临时机器上把它换成真正的 D1 ID，
+      # 换完就部署，不会把真正的 ID 提交回仓库。
+      - name: 填入 D1 的 ID
+        run: sed -i "s/REPLACE_WITH_D1_ID/${D1_DATABASE_ID}/g" wrangler.toml
+        env:
+          D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+
+      # 先建表，再部署。已经建过的表不会重复建。
+      - name: 建 D1 的表
+        run: npx wrangler d1 migrations apply telegram-webhook-queue --remote
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: 部署到 Cloudflare
+        run: npx wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+
+      # 所有人的配置用一个 Secret 交给 Worker，值从 stdin 传进去，
+      # 不会写进文件，也不会出现在日志里。
+      - name: 设置 USERS_CONFIG
+        run: printf '%s' "${USERS_CONFIG}" | npx wrangler secret put USERS_CONFIG
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          USERS_CONFIG: ${{ secrets.USERS_CONFIG }}
