@@ -1,0 +1,12 @@
+name = "telegram-webhook-queue"
+main = "src/index.js"
+compatibility_date = "2026-11-28"
+
+# D1 数据库：先在 Cloudflare 面板里建好，把拿到的 database_id 存进
+# GitHub 的 Repository Secret D1_DATABASE_ID，部署时工作流会自动填到下面，
+# 这个文件上传时不用改。建库步骤见 README.md。
+[[d1_databases]]
+binding = "DB"
+database_name = "telegram-webhook-queue"
+database_id = "REPLACE_WITH_D1_ID"
+migrations_dir = "migrations"

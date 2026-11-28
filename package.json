@@ -1,0 +1,1 @@
+{"description":"Telegram webhook 排队器：Worker 收消息存 D1，最多 5 个人共用，各人只取自己的消息。不回消息、不做 AI、不存 Bot Token。","devDependencies":{"wrangler":"^4.0.0"},"name":"telegram-webhook-queue","private":true,"scripts":{"deploy":"wrangler deploy","dev":"wrangler dev","test":"node test/test-worker.mjs"},"type":"module","version":"3.0.1"}

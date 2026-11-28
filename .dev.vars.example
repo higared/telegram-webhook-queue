@@ -1,0 +1,3 @@
+# 本地测试用的配置示例，不要用在正式部署上
+# USERS_CONFIG 是一个 JSON，每个人一项，chat_ids 是各人自己的 Telegram 数字 id
+USERS_CONFIG={"xiaoming": {"webhook_secret": "test-webhook-secret", "pull_secret": "test-pull-secret", "chat_ids": [111]}}
